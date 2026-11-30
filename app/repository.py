@@ -5,6 +5,7 @@
 保存时需要用稳定标识（name + created_at）判断它是否已被删除或同名重建。
 """
 import sqlite3
+from datetime import datetime, timezone
 
 from flask import current_app
 
@@ -15,6 +16,9 @@ ROLE_STANDBY = "standby"
 ROLES = (ROLE_PRIMARY, ROLE_STANDBY)
 
 ROLE_LABELS = {ROLE_PRIMARY: "主探针", ROLE_STANDBY: "备用探针"}
+
+ROUND_RUNNING = "running"
+ROUND_STATUSES = ("running", "success", "partial", "failed")
 
 
 class ConflictError(Exception):
@@ -204,19 +208,164 @@ def _to_dict(row):
     return {k: row[k] for k in row.keys()}
 
 
-# ----------------------------------------------------------------- 探测历史
+# ----------------------------------------------------------------- 探测轮次
 
-def record_run(probe, ok, status_code, elapsed_ms, error):
+def start_round():
+    """受理一轮巡检：在事务里取配置快照并建 running 轮次。
+
+    同一实例已有 running 轮次时返回 (None, existing_row)，由调用方提示
+    “本轮进行中”，不写入历史。唯一索引 ux_probe_round_running 兜底，
+    多个进程/线程同时受理也只会有一个成功。
+    """
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        existing = db.execute(
+            "SELECT * FROM probe_round WHERE status = ?", (ROUND_RUNNING,)
+        ).fetchone()
+        if existing is not None:
+            db.rollback()
+            return None, _to_dict(existing)
+
+        versions = db.execute(
+            "SELECT name, url, role FROM probe "
+            "ORDER BY role = 'primary' DESC, id ASC"
+        ).fetchall()
+        payload = [dict(row) for row in versions]
+        version = db.execute(
+            "SELECT resource_version FROM config_meta WHERE id = 1"
+        ).fetchone()
+        version = version["resource_version"] if version else 1
+
+        cur = db.execute(
+            "INSERT INTO probe_round (status, resource_version, total) "
+            "VALUES (?, ?, ?)",
+            (ROUND_RUNNING, version, len(payload)),
+        )
+        db.commit()
+        round_row = db.execute(
+            "SELECT * FROM probe_round WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+        return {"round": _to_dict(round_row), "probes": payload}, None
+    except sqlite3.IntegrityError:
+        # 唯一索引命中：另一路刚刚受理成功
+        db.rollback()
+        existing = get_db().execute(
+            "SELECT * FROM probe_round WHERE status = ?", (ROUND_RUNNING,)
+        ).fetchone()
+        return None, _to_dict(existing) if existing else {}
+    except sqlite3.Error:
+        db.rollback()
+        raise
+
+
+def round_is_running(round_id):
+    row = get_db().execute(
+        "SELECT 1 FROM probe_round WHERE id = ? AND status = ?",
+        (round_id, ROUND_RUNNING),
+    ).fetchone()
+    return row is not None
+
+
+def record_round_result(round_id, probe, ok, status_code, elapsed_ms, error):
     db = get_db()
     db.execute(
         "INSERT INTO probe_run "
-        "(probe_name, probe_role, url, ok, status_code, elapsed_ms, error) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (probe["name"], probe["role"], probe["url"], int(ok),
+        "(round_id, probe_name, probe_role, url, ok, status_code, elapsed_ms, error) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (round_id, probe["name"], probe["role"], probe["url"], int(ok),
          status_code, elapsed_ms, error),
     )
     db.commit()
 
+
+def finish_round(round_id, status, ok_count, error=None):
+    """结束一轮；status 只能是 success / partial / failed。"""
+    assert status in ("success", "partial", "failed")
+    db = get_db()
+    db.execute(
+        "UPDATE probe_round SET status = ?, ok_count = ?, "
+        "finished_at = COALESCE(finished_at, datetime('now')), error = ? "
+        "WHERE id = ? AND status = ?",
+        (status, ok_count, error, round_id, ROUND_RUNNING),
+    )
+    db.commit()
+
+
+def get_round(round_id):
+    row = get_db().execute(
+        "SELECT * FROM probe_round WHERE id = ?", (round_id,)
+    ).fetchone()
+    return _to_dict(row) if row else None
+
+
+def running_round():
+    row = get_db().execute(
+        "SELECT * FROM probe_round WHERE status = ?", (ROUND_RUNNING,)
+    ).fetchone()
+    return _to_dict(row) if row else None
+
+
+def recent_rounds(limit=10):
+    return get_db().execute(
+        "SELECT * FROM probe_round ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def round_runs(round_id):
+    return get_db().execute(
+        "SELECT * FROM probe_run WHERE round_id = ? ORDER BY id ASC", (round_id,)
+    ).fetchall()
+
+
+def stale_rounds(timeout_seconds):
+    """把卡死/进程中断遗留的 running 轮次收敛为 failed。
+
+    按**该轮自己的**探针数与单台超时算上限（每台超时 × 台数 + 15 秒，
+    至少 30 秒），避免把刚受理、正在探测的轮次误判为失败；按轮次自身
+    的 total 计算也不会因为途中配置被改小而误杀正在跑的长轮次。
+    """
+    db = get_db()
+    running = db.execute(
+        "SELECT * FROM probe_round WHERE status = ?", (ROUND_RUNNING,)
+    ).fetchall()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    stale_ids = []
+    for row in running:
+        max_age = max(30, timeout_seconds * max(row["total"], 1) + 15)
+        started = datetime.strptime(row["started_at"], "%Y-%m-%d %H:%M:%S")
+        if (now - started).total_seconds() > max_age:
+            stale_ids.append(row["id"])
+    if not stale_ids:
+        return 0
+    marks = ",".join("?" for _ in stale_ids)
+    cur = db.execute(
+        "UPDATE probe_round SET status = 'failed', "
+        "finished_at = COALESCE(finished_at, datetime('now')), "
+        "error = COALESCE(error, '巡检进程被中断，本轮未正常完成') "
+        f"WHERE status = ? AND id IN ({marks})",
+        (ROUND_RUNNING, *stale_ids),
+    )
+    db.commit()
+    return cur.rowcount
+
+
+def recover_stale_rounds():
+    """启动时调用：上个进程留下的 running 轮次一律判为异常中止。"""
+    db = get_db()
+    cur = db.execute(
+        "UPDATE probe_round SET status = 'failed', "
+        "finished_at = COALESCE(finished_at, datetime('now')), "
+        "error = '巡检进程被中断，本轮未正常完成' WHERE status = ?",
+        (ROUND_RUNNING,),
+    )
+    db.commit()
+    return cur.rowcount
+
+
+# ----------------------------------------------------------------- 探测历史
+# 逐探针结果的写入/查询见上面的轮次函数（record_round_result / round_runs）。
+# 这里仅保留“按探针看最近结果”的辅助查询。
 
 def recent_runs(limit=20):
     return get_db().execute(

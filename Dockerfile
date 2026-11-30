@@ -12,7 +12,8 @@ COPY . .
 RUN mkdir -p /data
 
 ENV DB_PATH=/data/probes.db \
-    PORT=8000
+    PORT=8000 \
+    WEB_THREADS=16
 
 EXPOSE 8000
 

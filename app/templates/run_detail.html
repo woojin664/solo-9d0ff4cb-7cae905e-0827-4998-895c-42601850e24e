@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}轮次 #{{ round.id }} · 探针演练{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>
+    巡检轮次 #{{ round.id }}
+    <span class="tag {{ round_tags[round.status] }}">{{ round_labels[round.status] }}</span>
+  </h2>
+  {% include "_round_summary.html" %}
+  <p style="margin-top:14px;">
+    <a href="{{ url_for('run.history') }}">← 返回巡检页</a>
+  </p>
+</div>
+
+<div class="card">
+  <h2>本轮结果（{{ runs|length }} 条）</h2>
+  {% if runs %}
+  <table>
+    <thead>
+      <tr><th>探针</th><th>记录时角色</th><th>地址</th><th>结果</th><th>HTTP</th><th>耗时</th><th>错误</th></tr>
+    </thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td>{{ r.probe_name }}</td>
+        <td>{{ '主探针' if r.probe_role == 'primary' else '备用探针' }}</td>
+        <td style="word-break:break-all;">{{ r.url }}</td>
+        <td>{% if r.ok %}<span class="tag ok">成功</span>{% else %}<span class="tag bad">失败</span>{% endif %}</td>
+        <td>{{ r.status_code if r.status_code is not none else '—' }}</td>
+        <td>{{ r.elapsed_ms }} ms</td>
+        <td class="meta" style="word-break:break-all;">{{ r.error or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="muted">
+      {% if round.status == 'running' %}本轮还在探测，稍后刷新查看。
+      {% else %}本轮没有留下任何探针结果。{% endif %}
+    </p>
+  {% endif %}
+</div>
+{% endblock %}

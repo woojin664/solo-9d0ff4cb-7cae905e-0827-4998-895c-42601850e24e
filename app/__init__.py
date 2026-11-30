@@ -16,6 +16,7 @@ def create_app(test_config=None):
         DB_PATH=os.environ.get("DB_PATH", os.path.join(app.instance_path, "probes.db")),
         SAMPLE_BASE_URL=os.environ.get("SAMPLE_BASE_URL", "http://localhost:8000"),
         PROBE_TIMEOUT=float(os.environ.get("PROBE_TIMEOUT", "4")),
+        WEB_THREADS=int(os.environ.get("WEB_THREADS", "16")),
     )
     if test_config:
         app.config.update(test_config)
@@ -25,6 +26,9 @@ def create_app(test_config=None):
     app.teardown_appcontext(close_db)
     with app.app_context():
         init_db()
+        # 上个进程遗留的 running 轮次不可能再推进，启动时判为异常中止
+        from . import repository as repo
+        repo.recover_stale_rounds()
 
     app.register_blueprint(sample_bp)
     app.register_blueprint(v1_bp)

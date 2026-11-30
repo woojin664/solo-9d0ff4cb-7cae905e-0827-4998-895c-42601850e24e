@@ -1,0 +1,10 @@
+<p class="muted" style="margin:6px 0;">
+  资源版本 v{{ round.resource_version }} ·
+  成功 {{ round.ok_count }}/{{ round.total }} ·
+  开始 {{ round.started_at }} ·
+  结束 {{ round.finished_at or '—' }} ·
+  按受理时的地址与角色探测
+</p>
+{% if round.error %}
+  <p class="flash error">{{ round.error }}</p>
+{% endif %}

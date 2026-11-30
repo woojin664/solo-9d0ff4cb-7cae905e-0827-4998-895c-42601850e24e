@@ -13,6 +13,9 @@ services:
       SAMPLE_BASE_URL: http://localhost:8000
       SECRET_KEY: drill-local-secret
       PORT: "8000"
+      # waitress 工作线程数：探测在后台线程，但样例端点由本进程服务，
+      # 留足线程避免慢样例把页面/样例请求挤住
+      WEB_THREADS: "16"
     restart: unless-stopped
 
 volumes:

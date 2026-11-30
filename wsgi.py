@@ -21,4 +21,6 @@ with app.app_context():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8000"))
-    serve(app, host="0.0.0.0", port=port)
+    # 探测已移到后台线程，但内置样例仍由本进程服务；给足工作线程，
+    # 避免多个浏览器同时点击/慢样例占住线程，导致本该 200 的样例排不上队。
+    serve(app, host="0.0.0.0", port=port, threads=app.config["WEB_THREADS"])

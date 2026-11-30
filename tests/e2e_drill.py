@@ -96,8 +96,22 @@ def db_rows(db_path):
         "SELECT resource_version FROM config_meta WHERE id=1").fetchone()[0]
     runs = [dict(r) for r in conn.execute(
         "SELECT probe_name, ok, status_code, error FROM probe_run ORDER BY id")]
+    rounds = [dict(r) for r in conn.execute(
+        "SELECT * FROM probe_round ORDER BY id")]
     conn.close()
-    return rows, version, runs
+    return rows, version, runs, rounds
+
+
+def wait_rounds(db_path, count, timeout=30):
+    """等轮次数量达到 count 且都不是 running；返回轮次行。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        *_, rounds = db_rows(db_path)
+        if len(rounds) >= count and all(r["status"] != "running" for r in rounds):
+            return rounds
+        time.sleep(0.2)
+    *_, rounds = db_rows(db_path)
+    return rounds
 
 
 def main():
@@ -112,7 +126,9 @@ def main():
         "SECRET_KEY": "test-secret",
         "PORT": str(port),
         "PROBE_TIMEOUT": "2",
-        "PYTHONPATH": ROOT,
+        "PYTHONPATH": os.pathsep.join(
+            p for p in (ROOT, os.environ.get("PYTHONPATH")) if p
+        ),
     })
     log = open(os.path.join(tmp, "server.log"), "w")
     proc = subprocess.Popen(
@@ -132,7 +148,7 @@ def main():
         check("初始主探针为 probe-main", "probe-main" in html and "主探针" in html)
         check("初始有两条备用探针",
               html.count("备用探针") >= 2, html.count("备用探针"))
-        rows, version, _ = db_rows(db_path)
+        rows, version, _, _ = db_rows(db_path)
         check("库里恰好三台探针", len(rows) == 3, str(rows))
         check("恰好一台主探针",
               [r["role"] for r in rows].count("primary") == 1)
@@ -160,7 +176,7 @@ def main():
         fl = " ".join(c.flashes(body))
         check("提示修改了哪台及当前角色(主探针)",
               "probe-main" in fl and "主探针" in fl and new_url_a in fl, fl)
-        rows, version, _ = db_rows(db_path)
+        rows, version, _, _ = db_rows(db_path)
         main_row = next(r for r in rows if r["name"] == "probe-main")
         check("地址确实落库", main_row["url"] == new_url_a)
         check("仍是主探针", main_row["role"] == "primary")
@@ -175,7 +191,7 @@ def main():
         status, url, body = c.post("/v2/probes/probe-backup-a/switch", {})
         fl = " ".join(c.flashes(body))
         check("v2 提示换主成功", "主探针已切换为「probe-backup-a」" in fl, fl)
-        rows, ver_after_switch, _ = db_rows(db_path)
+        rows, ver_after_switch, _, _ = db_rows(db_path)
         roles = {r["name"]: r["role"] for r in rows}
         check("probe-backup-a 成为主探针", roles["probe-backup-a"] == "primary")
         check("probe-main 自动降为备用", roles["probe-main"] == "standby")
@@ -192,7 +208,7 @@ def main():
         fl = " ".join(c.flashes(body))
         check("提示改了 probe-main 且当前角色是备用探针",
               "probe-main" in fl and "备用探针" in fl and new_url_b in fl, fl)
-        rows, _, _ = db_rows(db_path)
+        rows, _, _, _ = db_rows(db_path)
         main_row = next(r for r in rows if r["name"] == "probe-main")
         check("旧表单的修改已落库到原探针", main_row["url"] == new_url_b)
         check("角色保持备用，没有被改回主", main_row["role"] == "standby")
@@ -220,7 +236,7 @@ def main():
         fl = " ".join(c.flashes(body))
         check("提示地址已被改动并要求刷新",
               "已被其他控制台改动" in fl and "刷新" in fl, fl)
-        rows, _, _ = db_rows(db_path)
+        rows, _, _, _ = db_rows(db_path)
         main_row = next(r for r in rows if r["name"] == "probe-main")
         check("生效配置照旧：保留 v2 写入的地址",
               main_row["url"] == changed_url, main_row["url"])
@@ -245,7 +261,7 @@ def main():
         fl = " ".join(c.flashes(body))
         check("提示探针已删除并要求刷新",
               "已从当前资源中删除" in fl and "刷新" in fl, fl)
-        rows, _, _ = db_rows(db_path)
+        rows, _, _, _ = db_rows(db_path)
         check("库里确实没有该探针",
               all(r["name"] != "probe-backup-b" for r in rows))
         check("其余配置不受影响", len(rows) == 2)
@@ -270,7 +286,7 @@ def main():
             "name": "probe-main", "url": base + "/sample/status/503"})
         fl = " ".join(c.flashes(body))
         check("同名探针重建成功", "已新增备用探针「probe-main」" in fl, fl)
-        rows, _, _ = db_rows(db_path)
+        rows, _, _, _ = db_rows(db_path)
         recreated = next(r for r in rows if r["name"] == "probe-main")
         check("重建后 created_at 与旧快照不同",
               recreated["created_at"] != old_created,
@@ -281,7 +297,7 @@ def main():
         fl = " ".join(c.flashes(body))
         check("提示同名重建并要求刷新",
               "同名重建" in fl and "刷新" in fl, fl)
-        rows, _, _ = db_rows(db_path)
+        rows, _, _, _ = db_rows(db_path)
         main_now = next(r for r in rows if r["name"] == "probe-main")
         check("生效配置照旧：重建探针地址未被旧表单覆盖",
               main_now["url"] == base + "/sample/status/503", main_now["url"])
@@ -295,8 +311,12 @@ def main():
         c.post("/v2/probes/probe-tmp/url", {"url": base + "/sample/slow"})
         status, url, body = c.post("/runs", {})
         fl = " ".join(c.flashes(body))
-        check("探测轮次完成并给出统计", "本轮探测完成" in fl, fl)
-        rows, version, runs = db_rows(db_path)
+        check("受理后立即回到巡检页并提示本轮已受理", "已受理本轮巡检" in fl, fl)
+        rounds = wait_rounds(db_path, 1)
+        rows, version, runs, _ = db_rows(db_path)
+        check("后台跑完一轮并给出最终状态",
+              len(rounds) == 1 and rounds[0]["status"] == "partial",
+              str(rounds))
         check("每台探针各写一条历史", len(runs) == len(rows) == 3,
               f"runs={len(runs)} rows={len(rows)}")
         by_name = {r["probe_name"]: r for r in runs}
@@ -306,14 +326,16 @@ def main():
         check("503 判定失败并记录状态码",
               by_name["probe-backup-a"]["ok"] == 0
               and by_name["probe-backup-a"]["status_code"] == 503)
-        check("slow 端点超时判定失败且有错误信息",
+        check("slow 端点超过时限仍判超时失败且有错误信息",
               by_name["probe-tmp"]["ok"] == 0
               and by_name["probe-tmp"]["status_code"] is None
               and "Timeout" in (by_name["probe-tmp"]["error"] or ""),
               by_name["probe-tmp"]["error"])
         status, html = c.get("/runs")
         check("结果页能看到成功/失败标签",
-              html.count("tag ok") >= 1 and html.count("tag bad") >= 2)
+              html.count("tag ok") >= 1 and html.count("tag bad") >= 1)
+        status, html = c.get(f"/runs/{rounds[0]['id']}")
+        check("本轮详情页列出三条结果", html.count("<tr>") >= 4)
 
         print("== 场景 7：资源版本号随写操作递增 ==")
         check("config_meta 版本号已多次递增", version > 5, f"version={version}")
