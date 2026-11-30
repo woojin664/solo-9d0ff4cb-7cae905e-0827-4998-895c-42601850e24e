@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}v2 新控制台 · 探针演练{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>当前探针资源（资源版本 v{{ version }}）</h2>
+  <table>
+    <thead>
+      <tr><th>名称</th><th>角色</th><th>地址</th><th style="width:260px;">改地址</th><th style="width:200px;">操作</th></tr>
+    </thead>
+    <tbody>
+    {% for p in probes %}
+      <tr>
+        <td>{{ p.name }}<br><span class="meta">id={{ p.id }} · 创建 {{ p.created_at }}</span></td>
+        <td>
+          {% if p.role == 'primary' %}
+            <span class="role-primary">主探针</span>
+          {% else %}
+            <span class="role-standby">备用探针</span>
+          {% endif %}
+        </td>
+        <td style="word-break:break-all;">{{ p.url }}</td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('v2.update_url', name=p.name) }}">
+            <input class="small" type="url" name="url" value="{{ p.url }}" required>
+            <button type="submit">保存地址</button>
+          </form>
+        </td>
+        <td>
+          {% if p.role != 'primary' %}
+          <form class="inline" method="post" action="{{ url_for('v2.switch', name=p.name) }}">
+            <button class="ghost" type="submit">换为主探针</button>
+          </form>
+          <form class="inline" method="post" action="{{ url_for('v2.delete', name=p.name) }}"
+                onsubmit="return confirm('确认删除备用探针 {{ p.name }}？');">
+            <button class="danger" type="submit">删除</button>
+          </form>
+          {% else %}
+            <span class="muted">主探针不可删除</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>新增备用探针</h2>
+  <form method="post" action="{{ url_for('v2.add') }}">
+    <p><input type="text" name="name" placeholder="探针名称，如 standby-east" required>
+       <input type="url" name="url" placeholder="http(s):// 地址" required></p>
+    <button type="submit">新增备用探针</button>
+  </form>
+  <p class="muted" style="margin-bottom:0;">
+    可探测的内置样例：<code>/sample/ok</code>（200）、<code>/sample/status/503</code>（503）、
+    <code>/sample/error</code>（500）、<code>/sample/slow</code>（超时）。
+  </p>
+</div>
+{% endblock %}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}v1 旧控制台 · 探针演练{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>v1 旧控制台 — 主探针地址编辑（只读视图，仅暴露打开时的主探针）</h2>
+  <p class="muted">
+    本页打开时固定加载当前主探针。保存时只修改<strong>打开时那台探针</strong>；
+    若期间它在 v2 中被切换为备用、删除或同名重建，保存后会明确提示改了哪台及其当前角色，
+    或退回本表单要求刷新；生效配置以数据库当前状态为准。
+  </p>
+  {% if primary is none %}
+    <p class="flash error">资源中不存在主探针，请到 v2 控制台恢复配置。</p>
+  {% else %}
+  <form method="post" action="{{ url_for('v1.save') }}">
+    <table>
+      <tr><th>探针名称</th><td>{{ primary.name }}</td></tr>
+      <tr><th>打开时角色</th><td><span class="role-primary">主探针</span></td></tr>
+      <tr><th>地址</th><td><input type="url" name="url" value="{{ primary.url }}" required></td></tr>
+    </table>
+    {# 稳定标识：名称 + 打开时刻的 created_at + 打开时地址，
+       用于服务端识别删除 / 同名重建 / 地址被他人改动 #}
+    <input type="hidden" name="opened_name" value="{{ primary.name }}">
+    <input type="hidden" name="opened_created_at" value="{{ opened_created_at }}">
+    <input type="hidden" name="opened_url" value="{{ opened_url }}">
+    <p style="margin-top:14px;">
+      <button type="submit">保存（仅作用于打开时这台探针）</button>
+    </p>
+    <p class="meta">表单快照版本 v{{ version }}；打开时间标识 <code>{{ opened_created_at }}</code></p>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

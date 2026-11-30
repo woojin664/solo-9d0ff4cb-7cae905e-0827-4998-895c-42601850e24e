@@ -1,0 +1,19 @@
+services:
+  probe-drill:
+    build: .
+    image: probe-drill:latest
+    container_name: probe-drill
+    ports:
+      - "8000:8000"
+    volumes:
+      - probe-data:/data
+    environment:
+      DB_PATH: /data/probes.db
+      # 容器内访问自身暴露的内置 HTTP 样例
+      SAMPLE_BASE_URL: http://localhost:8000
+      SECRET_KEY: drill-local-secret
+      PORT: "8000"
+    restart: unless-stopped
+
+volumes:
+  probe-data:

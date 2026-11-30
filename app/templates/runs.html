@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}探测与结果 · 探针演练{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>按当前配置探测（资源版本 v{{ version }}）</h2>
+  <p class="muted">
+    对下面每台探针按当前角色与地址发起一次 HTTP GET（超时 4 秒，2xx 视为成功），
+    每次执行都会写入历史记录。
+  </p>
+  <form method="post" action="{{ url_for('run.run_now') }}">
+    <button type="submit">立即按当前配置探测一轮</button>
+  </form>
+  <table style="margin-top:14px;">
+    <thead><tr><th>名称</th><th>当前角色</th><th>当前地址</th></tr></thead>
+    <tbody>
+    {% for p in probes %}
+      <tr>
+        <td>{{ p.name }}</td>
+        <td>{% if p.role == 'primary' %}<span class="role-primary">主探针</span>
+            {% else %}<span class="role-standby">备用探针</span>{% endif %}</td>
+        <td style="word-break:break-all;">{{ p.url }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>最近 {{ runs|length }} 条探测结果</h2>
+  {% if not runs %}
+    <p class="muted">还没有记录，先点上面的按钮跑一轮。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>时间 (UTC)</th><th>探针</th><th>记录时角色</th><th>地址</th><th>结果</th><th>HTTP</th><th>耗时</th><th>错误</th></tr>
+    </thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td class="meta">{{ r.created_at }}</td>
+        <td>{{ r.probe_name }}</td>
+        <td>{{ '主探针' if r.probe_role == 'primary' else '备用探针' }}</td>
+        <td style="word-break:break-all;">{{ r.url }}</td>
+        <td>{% if r.ok %}<span class="tag ok">成功</span>{% else %}<span class="tag bad">失败</span>{% endif %}</td>
+        <td>{{ r.status_code if r.status_code is not none else '—' }}</td>
+        <td>{{ r.elapsed_ms }} ms</td>
+        <td class="meta" style="word-break:break-all;">{{ r.error or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}
